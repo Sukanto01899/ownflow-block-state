@@ -14,10 +14,15 @@ pnpm agent:test <id>                             # its tests (vitest, recorded f
 pnpm agent:validate <id>                         # every rule the platform checks; must pass before submitting
 pnpm agent:run <id> '<input json>' [--live] [--mock-llm] [--settings '<json>'] [--command <name>]
 pnpm agent:record <id> '<input json>'            # one live run that writes test/fixtures/
+pnpm agent:check <id>                            # validate + the platform's build + what the automatic review will flag
+pnpm agent:serve <id> --pay-to 0x…               # the agent as a paid x402 endpoint on 127.0.0.1:4021 (Base Sepolia test USDC)
+pnpm agent:pay "http://127.0.0.1:4021/a/<id>?<input>"   # pays one call with AGENT_PAYER_PRIVATE_KEY from .env
 pnpm typecheck
 ```
 
-After every change: `pnpm agent:test <id>` and `pnpm agent:validate <id>`. Never finish with either failing.
+After every change: `pnpm agent:test <id>` and `pnpm agent:validate <id>`. Never finish with either failing. Before submitting, `pnpm agent:check <id>` must say it is ready.
+
+`agent:serve` and `agent:pay` move real (test) tokens: run them only when the person asks. Never create, print or fund a key yourself; `AGENT_PAYER_PRIVATE_KEY` is theirs to set, and it must be a throwaway key holding only Base Sepolia test USDC.
 
 ## Files of an agent
 

@@ -9,8 +9,11 @@ import { LOCK_FILE, readAgentDeps } from "./deps.mjs";
 
 const MAX_BUNDLE_BYTES = 8_000_000;
 
-/** Builds agents/<id>/sandbox/{agent.bundle.js, manifest.json, bundle.json}. Returns the problems (empty = done). */
-export async function bundleAgent({ id, dir }) {
+/**
+ * Builds agents/<id>/sandbox/{agent.bundle.js, manifest.json, bundle.json}. Returns the problems (empty = done). `out`: another folder (a developer's
+ * `agent:check` and `agent:serve --sandbox` build into a temporary one, so nothing is written next to the agent).
+ */
+export async function bundleAgent({ id, dir, out = join(dir, SANDBOX_DIR) }) {
   const { build } = await import("esbuild");
   const def = await loadDefinition(join(dir, "agent.ts"));
   if (!isAgentDefinition(def)) return ["agent.ts must export default defineAgent({...})"];
@@ -41,7 +44,6 @@ export async function bundleAgent({ id, dir }) {
   const bytes = result.outputFiles[0].contents;
   if (bytes.length > MAX_BUNDLE_BYTES) return [`the bundle is ${bytes.length} bytes, more than ${MAX_BUNDLE_BYTES}`];
 
-  const out = join(dir, SANDBOX_DIR);
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, BUNDLE_FILE), bytes);
   writeFileSync(join(out, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);

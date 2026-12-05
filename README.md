@@ -170,9 +170,36 @@ pnpm agent:run my-agent '{"text":"..."}' --live
 
 For an agent that reads Base, copy `.env.example` to `.env`. For an agent with a model, add `--mock-llm` to run without one.
 
+### Pay your own agent (Base Sepolia, test USDC)
+
+Before you submit, call your agent the way buyers will: over x402, paid in USDC. It all runs on your computer with **test** money on Base Sepolia.
+
+1. Make a **new throwaway key** that will only ever hold test USDC, and put it in `.env` as `AGENT_PAYER_PRIVATE_KEY`:
+   `node -e "console.log(require('viem/accounts').generatePrivateKey())"`
+2. Get test USDC for its address at [faucet.circle.com](https://faucet.circle.com) (Base Sepolia). No ETH is needed: the facilitator pays the gas.
+3. Serve the agent (payments go to an address of yours; it can be the same wallet as the payer):
+   ```bash
+   pnpm agent:serve my-agent --pay-to 0xYourAddress
+   ```
+4. In another terminal, pay one call. The input goes in the query string, as on the platform:
+   ```bash
+   pnpm agent:pay "http://127.0.0.1:4021/a/my-agent?text=hello"
+   ```
+   You get the answer and a link to the payment on sepolia.basescan.org.
+
+A run that fails is never settled, so nothing is charged, just like on the platform. `agent:pay` signs only Base Sepolia test USDC and never more than `--max` (0.10 by default). Options: `--price 0.01`, `--port`, `--settings '{"options":{...}}'`, `--mock-llm`, `--vault 0x…` (an OwnFlow vault on Base Sepolia instead of `--pay-to`: the app then shows the split), and `--sandbox` (runs the built agent in [Deno](https://deno.com) with no permissions, exactly as the platform does; Deno must be installed).
+
+### Check it before you submit
+
+```bash
+pnpm agent:check my-agent
+```
+
+It runs every rule `agent:validate` checks, builds the agent the way the platform does (a library that needs Node.js fails here), and prints what the automatic review will show: the places a person will read, which make the review slower. Fewer is faster.
+
 ## Submit your agent
 
-1. `pnpm agent:test my-agent` and `pnpm agent:validate my-agent` both pass.
+1. `pnpm agent:test my-agent` passes, and `pnpm agent:check my-agent` says it is ready.
 2. Push your clone to a **public** GitHub repository and note the **commit hash**.
 3. Create your vault on [ownflow.xyz](https://ownflow.xyz) if you do not have one.
 4. Fill in the submission form linked on [docs.ownflow.xyz](https://docs.ownflow.xyz) with the repository, the commit, the agent's folder, your **wallet address** and your **vault address**.
