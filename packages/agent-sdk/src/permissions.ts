@@ -30,6 +30,34 @@ export const RPC_READ_METHODS: ReadonlySet<string> = new Set([
   "eth_getTransactionReceipt",
 ]);
 
+/**
+ * Data providers the platform holds a key for. An agent declares `permissions.providers` and calls `ctx.fetch("https://<host><path>?...")`; the PLATFORM adds
+ * the key when it sends the request, so agent code never sees it. The host, the header and the paths are fixed here: an agent chooses only the query. For the
+ * platform's own agents: a submitted agent is refused one. Adding a provider is a platform decision (it needs a key and the provider's permission).
+ */
+export const PROVIDERS = {
+  twelvedata: { name: "Twelve Data", host: "api.twelvedata.com", paths: ["/quote", "/market_state"], keyEnv: "TWELVEDATA_API_KEY", keyQuery: "apikey", authHeader: (key: string) => ({ authorization: `apikey ${key}` }) },
+} as const;
+export type ProviderId = keyof typeof PROVIDERS;
+export const PROVIDER_IDS = Object.keys(PROVIDERS) as [ProviderId, ...ProviderId[]];
+
+/** The provider a host belongs to, if any. */
+export const providerOfHost = (host: string): ProviderId | undefined => {
+  const h = host.toLowerCase().replace(/\.$/, "");
+  return PROVIDER_IDS.find((id) => PROVIDERS[id].host === h);
+};
+
+/** Why a provider request is not allowed (null = fine). The same rules for the platform and the developer's command line. */
+export function providerUrlProblem(url: URL): string | null {
+  const id = providerOfHost(url.hostname);
+  if (!id) return "not a provider's address";
+  const p = PROVIDERS[id];
+  if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443")) return `${p.name} is only called with plain https`;
+  if (!(p.paths as readonly string[]).includes(url.pathname)) return `only ${p.paths.join(" and ")} of ${p.name} can be called`;
+  if ([...url.searchParams.keys()].some((k) => k.toLowerCase() === p.keyQuery)) return "the platform adds the key itself: the address must not carry one";
+  return null;
+}
+
 const DOMAIN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 
 export const permissionsSchema = z
@@ -40,6 +68,8 @@ export const permissionsSchema = z
     fetch: z.union([z.literal("any-public"), z.array(z.string().toLowerCase().regex(DOMAIN, "a host like api.example.com")).max(20)]).default([]),
     /** The platform's language model through `ctx.llm`. `required`: the agent cannot work without one (the owner must pick a model). */
     llm: z.union([z.literal(false), z.object({ maxInputChars: z.number().int().min(100).max(50_000), required: z.boolean().optional() }).strict()]).default(false),
+    /** Data providers called with the PLATFORM's key (see PROVIDERS). Platform agents only. Left out of the result when empty, so old manifests do not change. */
+    providers: z.array(z.enum(PROVIDER_IDS)).max(PROVIDER_IDS.length).optional(),
   })
   .strict();
 
@@ -60,5 +90,6 @@ export function describePermissions(p: Permissions): string[] {
   if (p.fetch === "any-public") out.push("fetches any public web page");
   else if (p.fetch.length > 0) out.push(`calls ${p.fetch.join(", ")}`);
   if (p.llm) out.push(p.llm.required ? "uses a language model (required)" : "can use a language model");
+  for (const id of p.providers ?? []) out.push(`asks ${PROVIDERS[id].name} through the platform`);
   return out;
 }

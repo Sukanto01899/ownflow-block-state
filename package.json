@@ -12,6 +12,7 @@
     "postinstall": "pnpm --filter @ownflow/agent-sdk build",
     "agents:build": "node --import tsx scripts/agents/build.mjs",
     "agent:new": "node scripts/agents/new.mjs",
+    "agent:add": "node --import tsx scripts/agents/add.mjs",
     "agent:test": "node scripts/agents/test.mjs",
     "agent:validate": "node --import tsx scripts/agents/build.mjs --check",
     "agent:run": "node --import tsx scripts/agents/run.mjs",

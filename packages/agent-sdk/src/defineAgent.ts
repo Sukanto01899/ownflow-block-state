@@ -3,6 +3,7 @@ import { aiChoiceSchema, promptSchema, type AiChoice } from "./ai.js";
 import type { AgentContext } from "./context.js";
 import { asDisplayList, displayListSchema, type Display } from "./display.js";
 import { permissionsSchema, type Permissions, type PermissionsInput } from "./permissions.js";
+import { normalizeSecrets, type SecretInput, type SecretSpec } from "./secrets.js";
 
 /**
  * defineAgent: the one way an agent is declared. An agent is a pure function of (ctx, command, input): everything it may reach is in its `permissions`,
@@ -82,6 +83,8 @@ interface BaseInput<Op extends AnyObject, Rs extends AnyObject> {
   /** The owner's data; optional. */
   resources?: Rs;
   presets?: PresetInput[];
+  /** Keys the owner types into the agent's settings (s.secret): the code reads them as ctx.secrets.<name>. */
+  secrets?: Record<string, SecretInput>;
   /** An older environment flag that also switches this agent on (kept so existing .env files keep working). */
   legacyFlag?: string;
   /** Output keys that hold someone else's words (a token's name, a web page): the wording scan skips them. */
@@ -146,6 +149,8 @@ export interface AgentDefinition {
   /** The command `/a/:slug` runs: the only one, or null when there are several (the caller must name one). */
   readonly defaultCommand: string | null;
   readonly presets: Preset[];
+  /** The declared secrets, sorted by name (no values: those are the owner's). */
+  readonly secrets: SecretSpec[];
   readonly freeTextKeys: string[];
   readonly legacyFlag?: string;
   check?(command: string, input: unknown, settings: AgentSettings): string | null;
@@ -209,6 +214,7 @@ export function defineAgent(def: SingleAgentInput<any, any, any, any> | MultiAge
   if (d.freeTextKeys !== undefined && (!Array.isArray(d.freeTextKeys) || d.freeTextKeys.some((k) => typeof k !== "string"))) problems.push("freeTextKeys must be a list of output keys");
   const perms = permissionsSchema.safeParse(d.permissions ?? {});
   if (!perms.success) problems.push(...perms.error.issues.map((i) => `permissions.${i.path.join(".")}: ${i.message}`));
+  const secrets = normalizeSecrets(d.secrets, perms.success ? perms.data : undefined, problems);
 
   // commands: the multi form, or the single form's one command "default"
   const multi = d.commands !== undefined;
@@ -283,6 +289,7 @@ export function defineAgent(def: SingleAgentInput<any, any, any, any> | MultiAge
     commands,
     defaultCommand: only,
     presets,
+    secrets,
     freeTextKeys: [...(d.freeTextKeys ?? [])],
     ...(d.legacyFlag ? { legacyFlag: d.legacyFlag } : {}),
     check: check ? (multi ? (command: string, input: unknown, settings: AgentSettings) => check(command, input, settings) : (_command: string, input: unknown, settings: AgentSettings) => check(input, settings)) : undefined,

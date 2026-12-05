@@ -1,4 +1,5 @@
 import type { Backend, Json, Op } from "../ops.js";
+import type { SecretGuard } from "../secrets.js";
 
 /**
  * Recorded responses for agent tests. A fixture entry is the answer (or the error) the world gave to ONE request, keyed by what was asked, so a test replays the
@@ -40,7 +41,9 @@ export function keyOf(op: Op): string | undefined {
     case "rpc.request":
       return `rpc:${op.chainId}:${op.method}:${stable(op.params)}`;
     case "fetch":
-      return `fetch:${op.url}`;
+      // a plain GET keeps its old key (recorded fixtures stay valid); a POST is told apart by its body. Header VALUES never go into a key: they may be keys
+      if ((op.method ?? "GET") === "GET" && op.body === undefined) return `fetch:${op.url}`;
+      return `fetch:${op.method}:${op.url}:${stable({ contentType: op.contentType ?? null, body: op.body ?? null })}`;
     case "llm.complete":
       return `llm:${stable({ system: op.system ?? null, user: op.user, maxOutputTokens: op.maxOutputTokens ?? null })}`;
     default:
@@ -57,7 +60,7 @@ export interface MemoryBackend extends Backend {
 }
 
 /** A backend that answers rpc, fetch and llm ONLY from recorded fixtures (a miss fails the test), and keeps the cache and the log in memory. */
-export function fixtureBackend(fixtures: Fixtures): MemoryBackend {
+export function fixtureBackend(fixtures: Fixtures, guard?: SecretGuard): MemoryBackend {
   const ops: Op[] = [];
   const logs: MemoryBackend["logs"] = [];
   const cache = new Map<string, Json>();
@@ -77,7 +80,8 @@ export function fixtureBackend(fixtures: Fixtures): MemoryBackend {
         logs.push({ level: op.level, message: op.message, ...(op.data === undefined ? {} : { data: op.data }) });
         return null;
       }
-      const key = keyOf(op)!;
+      // a key never holds a secret's value: the recording and the test agree on [secret:name] whatever the values were
+      const key = guard ? guard.redact(keyOf(op)!) : keyOf(op)!;
       const hit = fixtures[key];
       if (!hit) {
         misses.push(key);
@@ -94,19 +98,22 @@ export interface RecordingBackend extends Backend {
 }
 
 /** Wraps a LIVE backend and remembers every rpc, fetch and llm answer (and error), to be written as fixtures. */
-export function recordingBackend(live: Backend): RecordingBackend {
+export function recordingBackend(live: Backend, guard?: SecretGuard): RecordingBackend {
   const entries: Fixtures = {};
   return {
     entries,
     async call(op, signal) {
-      const key = keyOf(op);
-      if (!key) return live.call(op, signal);
+      const raw = keyOf(op);
+      if (!raw) return live.call(op, signal);
+      // what is written to disk never holds a secret: not in the key (a POST body), not in the answer (an API that echoes the key)
+      const key = guard ? guard.redact(raw) : raw;
       try {
         const result = (await live.call(op, signal)) as Json;
-        entries[key] = { result: result === undefined ? null : result };
+        entries[key] = { result: result === undefined ? null : guard ? guard.redactJson(result) : result };
         return result;
       } catch (e) {
-        entries[key] = { error: e instanceof Error ? e.message.slice(0, 300) : String(e).slice(0, 300) };
+        const msg = e instanceof Error ? e.message : String(e);
+        entries[key] = { error: (guard ? guard.redact(msg) : msg).slice(0, 300) };
         throw e;
       }
     },

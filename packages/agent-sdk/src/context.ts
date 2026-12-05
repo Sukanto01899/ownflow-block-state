@@ -1,13 +1,27 @@
 import { createPublicClient, custom, type Chain, type PublicClient } from "viem";
 import { LimitError, PermissionError, TimeoutError } from "./errors.js";
-import { DEFAULT_LIMITS, type Backend, type CallLimits, type FetchResult, type Json, type LlmResult } from "./ops.js";
-import { hostAllowed, RPC_READ_METHODS, SUPPORTED_CHAINS, type Permissions } from "./permissions.js";
+import { DEFAULT_LIMITS, fetchRequestProblem, FETCH_LIMITS, type Backend, type CallLimits, type FetchContentType, type FetchMethod, type FetchResult, type Json, type LlmResult } from "./ops.js";
+import { hostAllowed, providerOfHost, providerUrlProblem, RPC_READ_METHODS, SUPPORTED_CHAINS, type Permissions } from "./permissions.js";
 
 /**
  * `ctx`: the ONLY way an agent reaches the outside. It is built per run from the agent's declared permissions and a backend. Calling anything that was not
  * declared throws a PermissionError (before the backend is ever asked); every kind of call has a ceiling per run; every call stops when the run's time is up.
  * The agent never sees a URL of ours, a key, the environment or a raw `fetch`.
  */
+/** The options of `ctx.fetch`. */
+export interface FetchInit {
+  /** What the answer may be: "text" (pages, the default), "json", or "any". */
+  accept?: "text" | "json" | "any";
+  method?: FetchMethod;
+  /** A POST's body as JSON (sent as application/json). Not together with `body`. */
+  json?: Json;
+  /** A POST's body as a string; its type is `contentType` (default "json"). */
+  body?: string;
+  contentType?: FetchContentType;
+  /** The agent's own headers, such as `authorization` or `x-api-version`. */
+  headers?: Record<string, string>;
+}
+
 export interface AgentContext<Op = unknown, Rs = unknown> {
   /** The owner's choices for the agent's own knobs (already validated against the agent's `options` schema). */
   readonly options: Op;
@@ -17,8 +31,12 @@ export interface AgentContext<Op = unknown, Rs = unknown> {
   readonly signal: AbortSignal;
   /** A read-only viem client for a declared chain. Writes are impossible: the transport only carries read methods. */
   rpc(chainId: number): PublicClient;
-  /** GET a public https page through the platform's safeFetch; the host must be declared in `permissions.fetch`. */
-  fetch(url: string, init?: { accept?: "text" | "json" | "any" }): Promise<FetchResult>;
+  /**
+   * A request to a public https host through the platform's safeFetch; the host must be declared in `permissions.fetch`. GET by default; a POST may send
+   * `json` (any JSON value) or `body` (a string, with `contentType` "json", "form" or "text"). `headers` are the agent's own (at most 10; the platform's
+   * own, such as host, content-type, accept and user-agent, cannot be set). A POST, or a request with headers, never follows a redirect.
+   */
+  fetch(url: string, init?: FetchInit): Promise<FetchResult>;
   /** The platform's language model; only if `permissions.llm` is declared. The answer comes back already stripped of advice. */
   llm: { complete(req: { system?: string; user: string; maxOutputTokens?: number; /** The answer must be one JSON object: `text` is that object as JSON, advice-filtered string by string. */ json?: boolean }): Promise<LlmResult> };
   /** Small per-instance cache (JSON values, TTL). */
@@ -26,6 +44,11 @@ export interface AgentContext<Op = unknown, Rs = unknown> {
   /** Bounded logging into the run record (never stdout). */
   log: { info(message: string, data?: Json): void; warn(message: string, data?: Json): void };
   now(): Date;
+  /**
+   * The values the owner typed in for the agent's declared secrets (undefined when an optional one is not set). Your code may use them, for example in a
+   * header; the platform refuses a request that carries one to a host its declaration does not name, and keeps them out of answers, logs, models and the cache.
+   */
+  readonly secrets: Readonly<Record<string, string | undefined>>;
 }
 
 export interface CreateContextOptions<Op, Rs> {
@@ -37,6 +60,8 @@ export interface CreateContextOptions<Op, Rs> {
   signal?: AbortSignal;
   now?: () => Date;
   limits?: Partial<CallLimits>;
+  /** The secrets' values for this run (only declared names). */
+  secrets?: Readonly<Record<string, string | undefined>>;
 }
 
 const MAX_CACHE_KEY = 200;
@@ -96,10 +121,39 @@ export function createContext<Op, Rs>(opts: CreateContextOptions<Op, Rs>): Agent
       throw new PermissionError("ctx.fetch needs an absolute https URL");
     }
     if (parsed.protocol !== "https:") throw new PermissionError("ctx.fetch only calls https URLs");
-    if (permissions.fetch !== "any-public" && permissions.fetch.length === 0) throw new PermissionError("this agent did not declare any host in permissions.fetch");
-    if (!hostAllowed(parsed.hostname, permissions.fetch)) throw new PermissionError(`this agent did not declare the host ${parsed.hostname} in permissions.fetch`);
+    // a provider's address has its own rules, whatever `permissions.fetch` says: it is declared as a provider, and only fixed paths exist
+    // the request's shape: method, body and headers
+    if (init?.json !== undefined && init.body !== undefined) throw new PermissionError("ctx.fetch takes json or body, not both");
+    let body: string | undefined = init?.body;
+    let contentType: FetchContentType | undefined = init?.contentType;
+    if (init?.json !== undefined) {
+      if (contentType !== undefined && contentType !== "json") throw new PermissionError('a json body is sent as contentType "json"');
+      body = JSON.stringify(init.json); // throws on a bigint: bodies must be JSON
+      contentType = "json";
+    } else if (body !== undefined) contentType ??= "json";
+    const method: FetchMethod = init?.method ?? (body === undefined ? "GET" : "POST");
+    const headers = init?.headers && Object.keys(init.headers).length > 0 ? { ...init.headers } : undefined;
+    if (body !== undefined && new TextEncoder().encode(body).length > FETCH_LIMITS.maxBodyBytes) throw new LimitError(`the body of a request is at most ${FETCH_LIMITS.maxBodyBytes} bytes`);
+    const problem = fetchRequestProblem({ method, body, contentType, headers });
+    if (problem) throw new PermissionError(problem);
+    const plain = method === "GET" && headers === undefined;
+
+    const provider = providerOfHost(parsed.hostname);
+    if (provider && permissions.providers?.includes(provider)) {
+      const urlProblem = providerUrlProblem(parsed);
+      if (urlProblem) throw new PermissionError(urlProblem);
+      if (!plain) throw new PermissionError("a data provider is called with a plain GET: the platform adds its key");
+    } else {
+      if (permissions.fetch !== "any-public" && permissions.fetch.length === 0) throw new PermissionError("this agent did not declare any host in permissions.fetch");
+      if (!hostAllowed(parsed.hostname, permissions.fetch)) throw new PermissionError(`this agent did not declare the host ${parsed.hostname} in permissions.fetch`);
+      // an agent that may reach ANY page (a URL its user chose) only reads it: it never posts to it or sends headers of its own
+      if (permissions.fetch === "any-public" && !plain) throw new PermissionError('an agent with permissions.fetch "any-public" only sends plain GET requests');
+    }
     spend("fetch");
-    return (await backend.call({ op: "fetch", url: parsed.toString(), accept: init?.accept ?? "text" }, signal)) as FetchResult;
+    const op = plain
+      ? { op: "fetch" as const, url: parsed.toString(), accept: init?.accept ?? "text" }
+      : { op: "fetch" as const, url: parsed.toString(), accept: init?.accept ?? "text", method, ...(body === undefined ? {} : { body, contentType }), ...(headers ? { headers } : {}) };
+    return (await backend.call(op, signal)) as FetchResult;
   };
 
   const llm: AgentContext<Op, Rs>["llm"] = {
@@ -131,5 +185,5 @@ export function createContext<Op, Rs>(opts: CreateContextOptions<Op, Rs>): Agent
     void Promise.resolve(backend.call({ op: "log", level, message: String(message).slice(0, MAX_LOG_CHARS), ...(data === undefined ? {} : { data }) }, signal)).catch(() => undefined);
   };
 
-  return Object.freeze({ options: opts.options, resources: opts.resources, signal, rpc, fetch: fetchPage, llm, cache, log: { info: log("info"), warn: log("warn") }, now: clock });
+  return Object.freeze({ options: opts.options, resources: opts.resources, signal, rpc, fetch: fetchPage, llm, cache, log: { info: log("info"), warn: log("warn") }, now: clock, secrets: Object.freeze({ ...opts.secrets }) });
 }

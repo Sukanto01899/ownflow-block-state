@@ -5,6 +5,7 @@ import type { AgentDefinition, CacheTtl, Preset } from "./defineAgent.js";
 import { displayPaths, type Display } from "./display.js";
 import { describePermissions, hostAllowed, type Permissions } from "./permissions.js";
 import { MAX_RESOURCES_BYTES, readUi } from "./settings.js";
+import type { SecretSpec } from "./secrets.js";
 
 /**
  * The manifest: everything the platform and the web app need to list, price, configure and show an agent, GENERATED from `defineAgent` (zod -> JSON Schema).
@@ -63,6 +64,8 @@ export interface Manifest {
   /** The command `/a/:slug` runs, or null when there are several. */
   defaultCommand: string | null;
   presets: Preset[];
+  /** The keys the owner must type in (the Secrets group). Names and where they go, never a value. */
+  secrets: SecretSpec[];
   /** The AI Model and Prompt groups: present only for an agent with `permissions.llm`. */
   ai: {
     tiers: { id: Tier; label: string; help: string }[];
@@ -190,6 +193,7 @@ export function toManifest(agent: AgentDefinition, extras: ManifestExtras): Mani
     })),
     defaultCommand: agent.defaultCommand,
     presets: agent.presets,
+    secrets: agent.secrets.map((x) => ({ ...x, hosts: [...x.hosts] })),
     ai: llm === false ? null : { tiers: AI_TIERS.map((id) => ({ id, ...TIER_LABELS[id] })), prompt: { styles: PROMPT_STYLES, lengths: PROMPT_LENGTHS, limits: PROMPT_LIMITS } },
     standard: { icons: ICONS, ...STANDARD_LIMITS },
     freeTextKeys: [...agent.freeTextKeys],

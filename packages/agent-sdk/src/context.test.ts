@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createContext, DEFAULT_LIMITS, findSdkError, LimitError, PermissionError, TimeoutError, type Backend, type Op, type Permissions } from "./index.js";
+import { createContext, DEFAULT_LIMITS, fetchRequestProblem, findSdkError, LimitError, PermissionError, TimeoutError, type Backend, type Op, type Permissions } from "./index.js";
 
 /** What the agent sees when viem wraps our error: the SDK error underneath. */
 const sdkError = async (p: Promise<unknown>) => findSdkError(await p.then(() => undefined, (e) => e));
@@ -44,6 +44,23 @@ describe("ctx.rpc", () => {
 describe("ctx.fetch", () => {
   const page = { status: 200, finalUrl: "https://api.example.com/x", contentType: "application/json", text: "{}", truncated: false };
 
+  it("calls a declared data provider on its fixed paths only, and never with a key of the agent's", async () => {
+    const { backend, ops } = recorder(() => page);
+    const ctx = ctxOf(perms({ providers: ["twelvedata"] }), backend);
+    await ctx.fetch("https://api.twelvedata.com/quote?symbol=AAPL");
+    await ctx.fetch("https://api.twelvedata.com/market_state");
+    for (const url of ["https://api.twelvedata.com/time_series?symbol=AAPL", "https://api.twelvedata.com/quote?symbol=AAPL&apikey=mine", "https://api.twelvedata.com:8443/quote", "http://api.twelvedata.com/quote", "https://x.api.twelvedata.com/quote", "https://api.example.com/x"]) {
+      await expect(ctx.fetch(url), url).rejects.toThrow(PermissionError);
+    }
+    expect(ops).toHaveLength(2);
+  });
+
+  it("a provider's host is closed to an agent that declared neither it nor the host", async () => {
+    const { backend, ops } = recorder(() => page);
+    await expect(ctxOf(perms({ fetch: ["api.example.com"] }), backend).fetch("https://api.twelvedata.com/quote")).rejects.toThrow(PermissionError);
+    expect(ops).toHaveLength(0);
+  });
+
   it("calls only https and only the declared hosts (and their subdomains)", async () => {
     const { backend, ops } = recorder(() => page);
     const ctx = ctxOf(perms({ fetch: ["api.example.com"] }), backend);
@@ -61,6 +78,68 @@ describe("ctx.fetch", () => {
     await expect(ctxOf(perms(), backend).fetch("https://api.example.com")).rejects.toThrow(/did not declare any host/);
     await ctxOf(perms({ fetch: "any-public" }), backend).fetch("https://anything.example.org/p");
     expect(ops).toHaveLength(1);
+  });
+
+  it("POSTs a JSON body or a string body, with the agent's own headers", async () => {
+    const { backend, ops } = recorder(() => page);
+    const ctx = ctxOf(perms({ fetch: ["api.example.com"] }), backend);
+    await ctx.fetch("https://api.example.com/search", { method: "POST", json: { q: "eth", n: 5 }, headers: { authorization: "Bearer abc", "x-api-version": "2" }, accept: "json" });
+    await ctx.fetch("https://api.example.com/form", { body: "a=1&b=2", contentType: "form" }); // a body alone means POST
+    await ctx.fetch("https://api.example.com/page", { headers: { "x-api-version": "2" } });
+    expect(ops).toEqual([
+      { op: "fetch", url: "https://api.example.com/search", accept: "json", method: "POST", body: '{"q":"eth","n":5}', contentType: "json", headers: { authorization: "Bearer abc", "x-api-version": "2" } },
+      { op: "fetch", url: "https://api.example.com/form", accept: "text", method: "POST", body: "a=1&b=2", contentType: "form" },
+      { op: "fetch", url: "https://api.example.com/page", accept: "text", method: "GET", headers: { "x-api-version": "2" } },
+    ]);
+  });
+
+  it("refuses a request of a shape the platform would not send, before the backend is asked", async () => {
+    const { backend, ops } = recorder(() => page);
+    const ctx = ctxOf(perms({ fetch: ["api.example.com"] }), backend);
+    const url = "https://api.example.com/x";
+    const bad: [string, Parameters<typeof ctx.fetch>[1]][] = [
+      ["a body on a GET", { method: "GET", body: "x" }],
+      ["json and body", { json: {}, body: "x" }],
+      ["another method", { method: "DELETE" as "GET" }],
+      ["an unknown content type", { body: "x", contentType: "xml" as "json" }],
+      ["a platform header", { headers: { Host: "evil.example.org" } }],
+      ["content-type as a header", { method: "POST", body: "x", headers: { "content-type": "text/xml" } }],
+      ["a user agent", { headers: { "user-agent": "me" } }],
+      ["a cookie", { headers: { cookie: "a=b" } }],
+      ["a proxy header", { headers: { "proxy-authorization": "x" } }],
+      ["a forwarded-for", { headers: { "x-forwarded-for": "1.2.3.4" } }],
+      ["a smuggled header", { headers: { "x-a": "1\r\nhost: evil.example.org" } }],
+      ["a bad name", { headers: { "x a": "1" } }],
+      ["a non-ASCII value", { headers: { "x-a": "café" } }],
+      ["too many headers", { headers: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`x-h${i}`, "1"])) }],
+      ["a long header value", { headers: { "x-a": "v".repeat(1_001) } }],
+      ["the same header twice", { headers: { "X-A": "1", "x-a": "2" } }],
+    ];
+    for (const [name, init] of bad) await expect(ctx.fetch(url, init), name).rejects.toThrow(PermissionError);
+    await expect(ctx.fetch(url, { body: "x".repeat(16_001) })).rejects.toThrow(LimitError);
+    await ctx.fetch(url, { body: "x".repeat(16_000) });
+    expect(ops).toHaveLength(1);
+  });
+
+  it("an 'any-public' agent and a data provider get plain GETs only", async () => {
+    const { backend, ops } = recorder(() => page);
+    const open = ctxOf(perms({ fetch: "any-public" }), backend);
+    await expect(open.fetch("https://anything.example.org/p", { method: "POST", json: {} })).rejects.toThrow(/any-public/);
+    await expect(open.fetch("https://anything.example.org/p", { headers: { "x-a": "1" } })).rejects.toThrow(/any-public/);
+    const prov = ctxOf(perms({ providers: ["twelvedata"] }), backend);
+    await expect(prov.fetch("https://api.twelvedata.com/quote?symbol=AAPL", { headers: { authorization: "apikey mine" } })).rejects.toThrow(/plain GET/);
+    await expect(prov.fetch("https://api.twelvedata.com/quote?symbol=AAPL", { method: "POST", body: "x" })).rejects.toThrow(/plain GET/);
+    expect(ops).toHaveLength(0);
+  });
+});
+
+describe("fetchRequestProblem: the platform's own check of an op that may come from a sandbox", () => {
+  it("refuses wrong types as well as wrong values", () => {
+    expect(fetchRequestProblem({})).toBeUndefined();
+    expect(fetchRequestProblem({ method: "POST", body: "{}", contentType: "json", headers: { authorization: "x" } })).toBeUndefined();
+    for (const r of [{ method: 1 }, { method: "post" }, { method: "POST", body: 5 }, { method: "POST", body: "x", contentType: 1 }, { contentType: "json" }, { headers: [] }, { headers: null }, { headers: { "x-a": 1 } }, { headers: { "x-a": ["1"] } }, { method: "POST", body: "é".repeat(8_001) }]) {
+      expect(fetchRequestProblem(r as never), JSON.stringify(r)).toBeTypeOf("string");
+    }
   });
 });
 

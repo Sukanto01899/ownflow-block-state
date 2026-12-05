@@ -1,4 +1,5 @@
 import { createContext } from "./context.js";
+import { createSecretGuard, guardBackend, type SecretGuard } from "./secrets.js";
 import type { AgentDefinition, CommandSpec } from "./defineAgent.js";
 import { AgentFailure, findSdkError, LimitError, PermissionError, TimeoutError } from "./errors.js";
 import type { Backend, CallLimits, LlmResult, Op } from "./ops.js";
@@ -75,6 +76,8 @@ export interface ExecuteOptions {
   backend: Backend;
   now?: () => Date;
   limits?: Partial<CallLimits>;
+  /** The owner's values for the agent's declared secrets. A required one that is missing fails the run before it starts. */
+  secrets?: Readonly<Record<string, string | undefined>>;
 }
 
 /** Counts what a run did by wrapping the backend (so the platform can bill and log it, and tests can assert on it). */
@@ -103,17 +106,33 @@ function counting(inner: Backend, usage: RunUsage): Backend {
 export async function executeAgent(agent: AgentDefinition, rawInput: unknown, opts: ExecuteOptions): Promise<RunOutcome> {
   const started = Date.now();
   const usage: RunUsage = { rpc: 0, logs: 0, fetch: 0, llm: 0, inputTokens: 0, outputTokens: 0, droppedSentences: 0, model: null, latencyMs: 0 };
+  let guard: SecretGuard | undefined;
   const fail = (kind: FailKind, reason: string, publicReason?: string): RunOutcome => {
     usage.latencyMs = Date.now() - started;
+    // an error message may quote what the agent sent: a secret never leaves in it
+    if (guard && !guard.empty) {
+      reason = guard.redact(reason);
+      if (publicReason) publicReason = guard.redact(publicReason);
+    }
     return { ok: false, kind, reason, ...(publicReason ? { publicReason } : {}), usage };
   };
 
   const prepared = prepareCall(agent, opts.command, rawInput, opts.settings);
   if (!prepared.ok) return fail(prepared.kind, prepared.reason);
 
+  // only the declared names reach the agent; a required secret that is missing is a setting the owner has not finished
+  const secrets: Record<string, string | undefined> = {};
+  for (const spec of agent.secrets ?? []) {
+    const v = opts.secrets?.[spec.name];
+    if (typeof v === "string" && v.length > 0) secrets[spec.name] = v;
+    else if (spec.required) return fail("invalid-settings", `the secret "${spec.name}" is not set`, `this agent needs its owner to add the key "${spec.label}" in its settings`);
+  }
+
+  guard = createSecretGuard(secrets, agent.secrets ?? []);
+
   const now = opts.now ?? (() => new Date());
   const abort = new AbortController();
-  const ctx = createContext({ permissions: agent.permissions, backend: counting(opts.backend, usage), options: prepared.options, resources: prepared.resources, signal: abort.signal, now, limits: opts.limits });
+  const ctx = createContext({ permissions: agent.permissions, backend: guardBackend(counting(opts.backend, usage), guard), options: prepared.options, resources: prepared.resources, signal: abort.signal, now, limits: opts.limits, secrets });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
@@ -146,6 +165,9 @@ export async function executeAgent(agent: AgentDefinition, rawInput: unknown, op
     asOf: typeof body.asOf === "string" ? body.asOf : typeof body.checkedAt === "string" ? body.checkedAt : typeof body.fetchedAt === "string" ? body.fetchedAt : now().toISOString(),
     sources: Array.isArray(body.sources) && body.sources.length > 0 ? body.sources : [...agent.dataSources],
   };
+  // an answer never carries a secret, in any form the guard knows
+  const leaked = guard.find(JSON.stringify(output));
+  if (leaked.length > 0) return fail("permission", `the answer contained the secret "${leaked[0]}"`, "the agent could not produce an answer");
   const hits = scanOutput(output, agent.freeTextKeys);
   if (hits.length > 0) return fail("wording", `the answer failed the wording check at ${hits[0]!.path} ("${hits[0]!.phrase}")`, "the agent could not produce an answer that meets the platform's wording rules");
 

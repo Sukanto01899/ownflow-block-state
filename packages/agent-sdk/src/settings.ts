@@ -1,3 +1,4 @@
+import { secret } from "./secrets.js";
 import { getAddress } from "viem";
 import { z } from "zod";
 
@@ -66,6 +67,8 @@ function finish<Z extends z.ZodTypeAny>(schema: Z, o: Base<unknown> & { options?
 }
 
 export const s = {
+  /** A key the agent needs that its owner types in (stored encrypted, never in code): see secrets.ts. Goes in defineAgent({ secrets }), not in options. */
+  secret,
   /** Resources (the owner's data): glossary, tokenList, urlList, longText. */
   glossary: (o: Parameters<typeof resource.glossary>[0]) => resource.glossary(o),
   tokenList: (o: Parameters<typeof resource.tokenList>[0]) => resource.tokenList(o),

@@ -4,9 +4,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
-
-/** Bare import specifiers an agent may use. Everything else (node:*, fs, path, crypto, axios, ...) is refused. */
-const ALLOWED_PACKAGES = [/^@ownflow\/agent-sdk$/, /^zod$/, /^viem$/, /^viem\/[a-z0-9/-]+$/];
+import { allowedImport } from "./deps.mjs";
 
 /** Globals an agent may not touch. A name the file declares itself (a local `fetch`, a parameter called `process`) is not the global and is allowed. */
 const BANNED_GLOBALS = new Set(["process", "eval", "Function", "WebSocket", "XMLHttpRequest", "EventSource", "globalThis", "global", "fetch", "require", "module", "__dirname", "__filename", "importScripts", "Worker", "SharedArrayBuffer", "Atomics"]);
@@ -76,9 +74,10 @@ function listTs(dir, skip = new Set(["test", "node_modules", "dist"])) {
 
 /**
  * Scans every source file of an agent folder (not its tests) and, through relative imports, the shared first-party helpers in `libRoot` it uses.
- * Returns the problems, with file and line. A relative import must stay inside the agent folder or `libRoot`.
+ * Returns the problems, with file and line. A relative import must stay inside the agent folder or `libRoot`. A bare import must be one the platform
+ * gives (@ownflow/agent-sdk, zod, viem) or a library of the agent's own package.json (`deps`, from deps.mjs readAgentDeps); never a Node.js module.
  */
-export function scanAgentTree(agentDir, libRoot) {
+export function scanAgentTree(agentDir, libRoot, deps = {}) {
   const problems = [];
   const seen = new Set();
   const queue = listTs(agentDir).filter((f) => !f.includes(`${sep}legacy${sep}`) || true);
@@ -98,8 +97,8 @@ export function scanAgentTree(agentDir, libRoot) {
         }
         if (!(inside(agentDir, target) || (libRoot && inside(libRoot, target)))) problems.push(`${label(file)}: the import "${spec}" leaves the agent folder (only _lib/ is shared)`);
         else queue.push(target);
-      } else if (!ALLOWED_PACKAGES.some((re) => re.test(spec))) {
-        problems.push(`${label(file)}: the import "${spec}" is not allowed (agents may import @ownflow/agent-sdk, zod, viem and their own files)`);
+      } else if (!allowedImport(spec, deps)) {
+        problems.push(`${label(file)}: the import "${spec}" is not allowed (agents may import @ownflow/agent-sdk, zod, viem, their own files and the libraries of their package.json: pnpm agent:add <id> <library>; never a Node.js module)`);
       }
     }
   }

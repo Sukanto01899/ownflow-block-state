@@ -4,6 +4,7 @@
 // The import only READS the submitted files: it never loads or runs them. A person reads the code before anything executes it.
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { allowedImport, LOCK_FILE, readAgentDeps } from "./deps.mjs";
 import { scanAgentTree, scanSource } from "./scan-imports.mjs";
 
 export const SUBMISSION_FILE = "submission.json";
@@ -13,6 +14,8 @@ const COMMIT = /^[0-9a-f]{40}$/;
 const ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const MAX_FILE = 200_000;
 const MAX_TOTAL = 600_000;
+/** The lockfile of the agent's libraries: its own cap, not counted in the total. */
+const MAX_LOCK = 1_000_000;
 
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
@@ -41,7 +44,7 @@ export function readSubmission(dir) {
 }
 
 /** Which submitted files may come in: the agent, its text and icon, its helpers, its tests with their fixtures, and older majors. */
-const ALLOWED_FILES = [/^agent\.ts$/, /^README\.md$/, /^icon\.svg$/, /^lib\/[\w./-]+\.ts$/, /^test\/[\w./-]+\.ts$/, /^test\/fixtures\/[\w./-]+\.(json|gitkeep)$/, /^test\/fixtures\/\.gitkeep$/, /^legacy\/\d+\/(agent\.ts|README\.md|icon\.svg|lib\/[\w./-]+\.ts)$/];
+const ALLOWED_FILES = [/^agent\.ts$/, /^README\.md$/, /^icon\.svg$/, /^lib\/[\w./-]+\.ts$/, /^test\/[\w./-]+\.ts$/, /^test\/fixtures\/[\w./-]+\.(json|gitkeep)$/, /^test\/fixtures\/\.gitkeep$/, /^legacy\/\d+\/(agent\.ts|README\.md|icon\.svg|lib\/[\w./-]+\.ts)$/, /^package\.json$/, /^package-lock\.json$/];
 /** Left behind without a word: build output and the submitter's own release record (the platform writes its own). */
 const IGNORED = new Set(["node_modules", "dist", "manifest.json", "releases.json", ".DS_Store"]);
 
@@ -60,7 +63,10 @@ export function submittedFiles(dir) {
       else if (st.isDirectory()) walk(p);
       else if (rel === SUBMISSION_FILE) problems.push(`${rel}: the platform writes this file, a submission must not contain it`);
       else if (rel.includes("..") || rel.endsWith(".d.ts") || !ALLOWED_FILES.some((re) => re.test(rel))) problems.push(`${rel}: this file does not belong in an agent`);
-      else {
+      else if (rel === LOCK_FILE) {
+        if (st.size > MAX_LOCK) problems.push(`${rel}: larger than ${MAX_LOCK / 1000} KB`);
+        files.push(rel);
+      } else {
         total += st.size;
         if (st.size > MAX_FILE) problems.push(`${rel}: larger than ${MAX_FILE / 1000} KB`);
         files.push(rel);
@@ -74,7 +80,8 @@ export function submittedFiles(dir) {
 
 /** Tests run on the reviewer's machine and in CI, so they are held to a short list too (the agent's own code is scanned by scanAgentTree). */
 const TEST_PACKAGES = [/^@ownflow\/agent-sdk(\/testing)?$/, /^vitest$/, /^node:url$/, /^zod$/, /^viem$/, /^viem\/[a-z0-9/-]+$/];
-export function scanTests(dir, files, libRoot) {
+/** `deps`: the libraries of the agent's package.json, which its tests may import too. */
+export function scanTests(dir, files, libRoot, deps = {}) {
   const problems = [];
   for (const rel of files.filter((f) => f.startsWith("test/") && f.endsWith(".ts"))) {
     const file = join(dir, rel);
@@ -85,7 +92,7 @@ export function scanTests(dir, files, libRoot) {
         const target = resolve(dirname(file), spec);
         const within = (root) => target === root || target.startsWith(root + sep);
         if (!within(resolve(dir)) && !within(resolve(libRoot))) problems.push(`${rel}: the import "${spec}" leaves the agent folder`);
-      } else if (!TEST_PACKAGES.some((re) => re.test(spec))) problems.push(`${rel}: a test may not import "${spec}"`);
+      } else if (!TEST_PACKAGES.some((re) => re.test(spec)) && !allowedImport(spec, deps)) problems.push(`${rel}: a test may not import "${spec}"`);
     }
   }
   return problems;
@@ -126,7 +133,8 @@ export async function importSubmission({ from, root, wallet, vault, repo, commit
       cpSync(join(source, rel), join(staging, rel));
     }
     const libRoot = join(root, "_lib");
-    const found = [...scanAgentTree(staging, libRoot), ...scanTests(staging, files, libRoot)];
+    const libs = readAgentDeps(staging);
+    const found = [...libs.problems, ...scanAgentTree(staging, libRoot, libs.deps), ...scanTests(staging, files, libRoot, libs.deps)];
     if (found.length > 0) throw new Error(found.join("\n").replaceAll(`_import-${id}`, id));
     // the platform's release record stays; everything else is the submitted version
     const releases = join(target, "releases.json");

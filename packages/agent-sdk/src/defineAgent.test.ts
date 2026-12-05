@@ -91,6 +91,7 @@ describe("defineAgent: a single-command agent", () => {
       [{ permissions: { fetch: ["*"] } }, "permissions.fetch"],
       [{ permissions: { llm: true } }, "permissions.llm"],
       [{ permissions: { shell: true } }, "permissions"],
+      [{ permissions: { providers: ["my-own-api"] } }, "permissions.providers"],
       [{ display: { type: "chart" } }, "display"],
       [{ display: { type: "table", rows: "pools", columns: [] } }, "display"],
       [{ freeTextKeys: "name" }, "freeTextKeys must be"],

@@ -169,6 +169,13 @@ describe("the test harness: recorded responses, no network", () => {
   it("keys do not depend on the case of hex, or the order of keys", () => {
     expect(keyOf({ op: "rpc.request", chainId: 8453, method: "eth_call", params: [{ to: "0xABC0", data: "0xDEAD" }, "latest"] })).toBe(keyOf({ op: "rpc.request", chainId: 8453, method: "eth_call", params: [{ data: "0xdead", to: "0xabc0" }, "latest"] }));
     expect(keyOf({ op: "cache.get", key: "k" })).toBeUndefined();
+    // a plain GET keeps its old key; a POST is told apart by its body; header values (keys, perhaps) never go into a key
+    const url = "https://api.example.com/x";
+    expect(keyOf({ op: "fetch", url, accept: "json", method: "GET", headers: { authorization: "Bearer SECRET" } })).toBe(`fetch:${url}`);
+    const post = (body: string, headers?: Record<string, string>) => keyOf({ op: "fetch", url, accept: "json", method: "POST", body, contentType: "json", ...(headers ? { headers } : {}) });
+    expect(post("{\"a\":1}")).not.toBe(post("{\"a\":2}"));
+    expect(post("{}", { authorization: "Bearer SECRET" })).toBe(post("{}"));
+    expect(post("{}", { authorization: "Bearer SECRET" })).not.toContain("SECRET");
     expect(mergeFixtures({ a: { result: 1 } }, { a: { result: 2 }, b: { result: 3 } })).toEqual({ a: { result: 2 }, b: { result: 3 } });
   });
 
