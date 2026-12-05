@@ -18,6 +18,11 @@ export type Op =
   | { op: "llm.complete"; system?: string; user: string; maxOutputTokens?: number; json?: boolean }
   | { op: "cache.get"; key: string }
   | { op: "cache.set"; key: string; value: Json; ttlSeconds: number }
+  /** The instance's lasting key-value store (`permissions.store`): checked by `storeOpProblem` on both sides. `set` without a TTL keeps the value until it is deleted. */
+  | { op: "store.get"; key: string }
+  | { op: "store.set"; key: string; value: Json; ttlSeconds?: number }
+  | { op: "store.delete"; key: string }
+  | { op: "store.list"; prefix?: string; limit?: number }
   | { op: "log"; level: "info" | "warn"; message: string; data?: Json };
 
 export interface FetchResult {
@@ -53,9 +58,58 @@ export interface CallLimits {
   llm: number;
   cache: number;
   log: number;
+  /** Calls of `ctx.store` (get, set, delete and list together). */
+  store: number;
 }
 
-export const DEFAULT_LIMITS: CallLimits = { rpc: 600, fetch: 20, llm: 4, cache: 200, log: 50 };
+export const DEFAULT_LIMITS: CallLimits = { rpc: 600, fetch: 20, llm: 4, cache: 200, log: 50, store: 100 };
+
+/** What the lasting store of one instance holds, and what one call may carry. The platform enforces the same numbers. */
+export const STORE_LIMITS = { maxKeyChars: 200, maxValueBytes: 16_000, maxKeys: 1_000, maxTotalBytes: 1_000_000, minTtlSeconds: 60, maxTtlSeconds: 31_536_000, maxList: 100 } as const;
+
+const STORE_KEY = /^[\x21-\x7e][\x20-\x7e]*$/;
+const byteLength = (s: string) => new TextEncoder().encode(s).length;
+/** The bytes a stored value counts for (its JSON). */
+export const storeValueBytes = (value: Json): number => byteLength(JSON.stringify(value));
+
+/** What is wrong with a store op, or null. Checked by the SDK before it sends and by the platform before it acts. A too-large value says "limit". */
+export function storeOpProblem(op: Op): { kind: "limit" | "permission"; message: string } | null {
+  const keyProblem = (key: unknown, what = "key") =>
+    typeof key !== "string" || key.length === 0 || key.length > STORE_LIMITS.maxKeyChars || !STORE_KEY.test(key) ? `a store ${what} is 1 to ${STORE_LIMITS.maxKeyChars} printable characters` : null;
+  switch (op.op) {
+    case "store.get":
+    case "store.delete": {
+      const p = keyProblem(op.key);
+      return p ? { kind: "permission", message: p } : null;
+    }
+    case "store.set": {
+      const p = keyProblem(op.key);
+      if (p) return { kind: "permission", message: p };
+      let json: string | undefined;
+      try {
+        json = JSON.stringify(op.value);
+      } catch {
+        json = undefined;
+      }
+      if (json === undefined) return { kind: "permission", message: "a stored value must be JSON" };
+      if (byteLength(json) > STORE_LIMITS.maxValueBytes) return { kind: "limit", message: `a stored value is at most ${STORE_LIMITS.maxValueBytes} bytes of JSON` };
+      if (op.ttlSeconds !== undefined && (!Number.isInteger(op.ttlSeconds) || op.ttlSeconds < STORE_LIMITS.minTtlSeconds || op.ttlSeconds > STORE_LIMITS.maxTtlSeconds)) {
+        return { kind: "permission", message: `ttlSeconds is a whole number from ${STORE_LIMITS.minTtlSeconds} to ${STORE_LIMITS.maxTtlSeconds}` };
+      }
+      return null;
+    }
+    case "store.list": {
+      if (op.prefix !== undefined && op.prefix !== "") {
+        const p = keyProblem(op.prefix, "prefix");
+        if (p) return { kind: "permission", message: p };
+      }
+      if (op.limit !== undefined && (!Number.isInteger(op.limit) || op.limit < 1 || op.limit > STORE_LIMITS.maxList)) return { kind: "permission", message: `limit is 1 to ${STORE_LIMITS.maxList}` };
+      return null;
+    }
+    default:
+      return null;
+  }
+}
 
 export type FetchMethod = "GET" | "POST";
 export type FetchContentType = "json" | "form" | "text";

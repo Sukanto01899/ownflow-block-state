@@ -195,6 +195,16 @@ export function guardBackend(inner: Backend, guard: SecretGuard): Backend {
         case "cache.get":
           if (guard.find(op.key).length > 0) throw new PermissionError("a secret may never be part of a cache key");
           break;
+        case "store.set":
+          if (guard.find(JSON.stringify(op.value) + op.key).length > 0) throw new PermissionError("a secret may never be put in the store");
+          break;
+        case "store.get":
+        case "store.delete":
+          if (guard.find(op.key).length > 0) throw new PermissionError("a secret may never be part of a store key");
+          break;
+        case "store.list":
+          if (op.prefix && guard.find(op.prefix).length > 0) throw new PermissionError("a secret may never be part of a store key");
+          break;
         case "log":
           return inner.call({ ...op, message: guard.redact(op.message), ...(op.data === undefined ? {} : { data: guard.redactJson(op.data) }) }, signal);
         default:

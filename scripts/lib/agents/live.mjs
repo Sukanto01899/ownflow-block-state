@@ -3,7 +3,8 @@
 // cap, a time cap, and no model (record agents with a model through the platform, or give the CLI a mock answer with --mock-llm).
 // A data provider the agent declared (permissions.providers) is called with the key of THIS computer's .env, added here and removed from the answer, so a
 // recorded fixture never holds it. A submitted agent gets no key.
-import { FETCH_CONTENT_TYPES, PROVIDERS, providerOfHost, providerUrlProblem } from "@ownflow/agent-sdk";
+// ctx.store is kept in this process only (the SDK checked each op already): a run starts with an empty store, nothing is written to this computer.
+import { FETCH_CONTENT_TYPES, MemoryStore, PROVIDERS, providerOfHost, providerUrlProblem } from "@ownflow/agent-sdk";
 import { readDotenv } from "../../foundry.mjs";
 
 const MAX_BODY = 1_000_000;
@@ -25,6 +26,7 @@ export function liveBackend({ mockLlm = false, providers = [], env = cliEnv(), f
   const rpcUrl = env.TOKEN_SAFETY_RPC_URL;
   const logsUrl = env.BASE_LOGS_RPC_URL || rpcUrl;
   const cache = new Map();
+  const store = new MemoryStore();
 
   async function askProvider(id, asked, signal) {
     const problem = providerUrlProblem(asked);
@@ -70,6 +72,11 @@ export function liveBackend({ mockLlm = false, providers = [], env = cliEnv(), f
         case "cache.set":
           cache.set(op.key, op.value);
           return null;
+        case "store.get":
+        case "store.set":
+        case "store.delete":
+        case "store.list":
+          return store.answer(op).result;
         case "log":
           console.error(`[agent ${op.level}] ${op.message}`, op.data ?? "");
           return null;

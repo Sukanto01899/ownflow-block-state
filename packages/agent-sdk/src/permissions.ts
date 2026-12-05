@@ -70,6 +70,8 @@ export const permissionsSchema = z
     llm: z.union([z.literal(false), z.object({ maxInputChars: z.number().int().min(100).max(50_000), required: z.boolean().optional() }).strict()]).default(false),
     /** Data providers called with the PLATFORM's key (see PROVIDERS). Platform agents only. Left out of the result when empty, so old manifests do not change. */
     providers: z.array(z.enum(PROVIDER_IDS)).max(PROVIDER_IDS.length).optional(),
+    /** `ctx.store`: a small key-value store of the instance that lasts between calls. Left out when not used, so old manifests do not change. */
+    store: z.literal(true).optional(),
   })
   .strict();
 
@@ -91,5 +93,6 @@ export function describePermissions(p: Permissions): string[] {
   else if (p.fetch.length > 0) out.push(`calls ${p.fetch.join(", ")}`);
   if (p.llm) out.push(p.llm.required ? "uses a language model (required)" : "can use a language model");
   for (const id of p.providers ?? []) out.push(`asks ${PROVIDERS[id].name} through the platform`);
+  if (p.store) out.push("keeps data between calls");
   return out;
 }

@@ -1,6 +1,6 @@
 import { createPublicClient, custom, type Chain, type PublicClient } from "viem";
 import { LimitError, PermissionError, TimeoutError } from "./errors.js";
-import { DEFAULT_LIMITS, fetchRequestProblem, FETCH_LIMITS, type Backend, type CallLimits, type FetchContentType, type FetchMethod, type FetchResult, type Json, type LlmResult } from "./ops.js";
+import { DEFAULT_LIMITS, fetchRequestProblem, FETCH_LIMITS, storeOpProblem, type Backend, type CallLimits, type FetchContentType, type FetchMethod, type FetchResult, type Json, type LlmResult, type Op as AgentOp } from "./ops.js";
 import { hostAllowed, providerOfHost, providerUrlProblem, RPC_READ_METHODS, SUPPORTED_CHAINS, type Permissions } from "./permissions.js";
 
 /**
@@ -43,6 +43,17 @@ export interface AgentContext<Op = unknown, Rs = unknown> {
   cache: { get<T extends Json = Json>(key: string): Promise<T | undefined>; set(key: string, value: Json, ttlSeconds?: number): Promise<void> };
   /** Bounded logging into the run record (never stdout). */
   log: { info(message: string, data?: Json): void; warn(message: string, data?: Json): void };
+  /**
+   * The instance's lasting key-value store (`permissions.store`): values are JSON (at most 16,000 bytes each; 1,000 keys and 1 MB per instance) and stay
+   * until deleted or until their optional TTL ends. Every caller of the instance shares it: never keep one caller's private data here.
+   */
+  store: {
+    get<T extends Json = Json>(key: string): Promise<T | undefined>;
+    set(key: string, value: Json, opts?: { ttlSeconds?: number }): Promise<void>;
+    delete(key: string): Promise<void>;
+    /** Keys (sorted, at most `limit`, 100 by default), optionally only those starting with `prefix`. */
+    list(opts?: { prefix?: string; limit?: number }): Promise<string[]>;
+  };
   now(): Date;
   /**
    * The values the owner typed in for the agent's declared secrets (undefined when an optional one is not set). Your code may use them, for example in a
@@ -84,7 +95,7 @@ const viemChain = (chainId: number): Chain => {
 export function createContext<Op, Rs>(opts: CreateContextOptions<Op, Rs>): AgentContext<Op, Rs> {
   const { permissions, backend } = opts;
   const limits: CallLimits = { ...DEFAULT_LIMITS, ...opts.limits };
-  const used = { rpc: 0, fetch: 0, llm: 0, cache: 0, log: 0 };
+  const used = { rpc: 0, fetch: 0, llm: 0, cache: 0, log: 0, store: 0 };
   const signal = opts.signal ?? new AbortController().signal;
   const clock = opts.now ?? (() => new Date());
 
@@ -180,10 +191,32 @@ export function createContext<Op, Rs>(opts: CreateContextOptions<Op, Rs>): Agent
     },
   };
 
+  const storeCall = async (op: AgentOp) => {
+    if (!permissions.store) throw new PermissionError("this agent did not declare permissions.store");
+    const problem = storeOpProblem(op);
+    if (problem) throw problem.kind === "limit" ? new LimitError(problem.message) : new PermissionError(problem.message);
+    spend("store");
+    return backend.call(op, signal);
+  };
+  const store: AgentContext<Op, Rs>["store"] = {
+    async get<T extends Json = Json>(key: string) {
+      return (await storeCall({ op: "store.get", key })) as T | undefined;
+    },
+    async set(key, value, o) {
+      await storeCall({ op: "store.set", key, value, ...(o?.ttlSeconds === undefined ? {} : { ttlSeconds: o.ttlSeconds }) });
+    },
+    async delete(key) {
+      await storeCall({ op: "store.delete", key });
+    },
+    async list(o) {
+      return (await storeCall({ op: "store.list", ...(o?.prefix ? { prefix: o.prefix } : {}), ...(o?.limit === undefined ? {} : { limit: o.limit }) })) as string[];
+    },
+  };
+
   const log = (level: "info" | "warn") => (message: string, data?: Json) => {
     if (++used.log > limits.log) return; // logging is best effort: past the ceiling it is dropped, never fatal
     void Promise.resolve(backend.call({ op: "log", level, message: String(message).slice(0, MAX_LOG_CHARS), ...(data === undefined ? {} : { data }) }, signal)).catch(() => undefined);
   };
 
-  return Object.freeze({ options: opts.options, resources: opts.resources, signal, rpc, fetch: fetchPage, llm, cache, log: { info: log("info"), warn: log("warn") }, now: clock, secrets: Object.freeze({ ...opts.secrets }) });
+  return Object.freeze({ options: opts.options, resources: opts.resources, signal, rpc, fetch: fetchPage, llm, cache, store, log: { info: log("info"), warn: log("warn") }, now: clock, secrets: Object.freeze({ ...opts.secrets }) });
 }

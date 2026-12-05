@@ -1,4 +1,5 @@
 import type { Backend, Json, Op } from "../ops.js";
+import { MemoryStore } from "../store.js";
 import type { SecretGuard } from "../secrets.js";
 
 /**
@@ -35,7 +36,7 @@ export function stable(v: unknown): string {
   return JSON.stringify(v ?? null);
 }
 
-/** The fixture key of an op, or undefined for the ops that are answered in memory (cache, log). */
+/** The fixture key of an op, or undefined for the ops that are answered in memory (cache, store, log). */
 export function keyOf(op: Op): string | undefined {
   switch (op.op) {
     case "rpc.request":
@@ -57,10 +58,12 @@ export interface MemoryBackend extends Backend {
   readonly logs: { level: string; message: string; data?: Json }[];
   /** Requests that had no fixture (the agent may have swallowed the error: the harness reports them anyway). */
   readonly misses: string[];
+  /** `ctx.store`, in memory under the platform's rules. */
+  readonly store: MemoryStore;
 }
 
 /** A backend that answers rpc, fetch and llm ONLY from recorded fixtures (a miss fails the test), and keeps the cache and the log in memory. */
-export function fixtureBackend(fixtures: Fixtures, guard?: SecretGuard): MemoryBackend {
+export function fixtureBackend(fixtures: Fixtures, guard?: SecretGuard, store = new MemoryStore()): MemoryBackend {
   const ops: Op[] = [];
   const logs: MemoryBackend["logs"] = [];
   const cache = new Map<string, Json>();
@@ -69,8 +72,11 @@ export function fixtureBackend(fixtures: Fixtures, guard?: SecretGuard): MemoryB
     ops,
     logs,
     misses,
+    store,
     async call(op) {
       ops.push(op);
+      const stored = store.answer(op);
+      if (stored.handled) return stored.result;
       if (op.op === "cache.get") return cache.get(op.key);
       if (op.op === "cache.set") {
         cache.set(op.key, op.value);

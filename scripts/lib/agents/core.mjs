@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { displayProblems, flagFor, isAgentDefinition, resourceKinds, scanText, toManifest, urlsOutsidePermissions } from "@ownflow/agent-sdk";
 import { checkRelease, releaseSchemas } from "./compat.mjs";
 import { isPlatformRepo, PACKAGE_FILE, readAgentDeps } from "./deps.mjs";
+import { readReview, REVIEW_FILE } from "./inspect.mjs";
 import { scanAgentTree } from "./scan-imports.mjs";
 import { readSubmission, SUBMISSION_FILE } from "./submission.mjs";
 
@@ -235,6 +236,10 @@ export function sandboxEntry({ id, dir, requireReleased = false }) {
   if (manifest?.id !== id) problems.push(`${SANDBOX_DIR}/manifest.json is for "${manifest?.id}", not "${id}"`);
   if (sha256(readFileSync(files[2])) !== info?.sha256) problems.push(`${SANDBOX_DIR}/${BUNDLE_FILE} does not match its hash: run pnpm agent:review ${id} again`);
   if (manifest?.contentHash !== contentHash(dir)) problems.push(`the source changed after the review: run pnpm agent:review ${id} again`);
+  // the review record says a person (or the automatic checks, with nothing to read) passed exactly this source and this bundle
+  const review = readReview(dir);
+  if (!review) problems.push(`${SANDBOX_DIR}/${REVIEW_FILE} is missing: the review did not finish (run pnpm agent:review ${id}, and accept what it shows)`);
+  else if (review.contentHash !== manifest?.contentHash || review.bundleSha256 !== info?.sha256) problems.push(`${SANDBOX_DIR}/${REVIEW_FILE} is for another version: run pnpm agent:review ${id} again`);
   if (existsSync(join(dir, "legacy"))) problems.push("a submitted agent keeps no legacy code");
   const submission = readSubmission(dir);
   if (!submission?.value) problems.push(`${SUBMISSION_FILE}: ${submission?.error ?? "missing"}`);

@@ -16,7 +16,7 @@ export interface SandboxIo {
   exit(code: number): void;
 }
 
-const empty = (reason: string): RunOutcome => ({ ok: false, kind: "error", reason, usage: { rpc: 0, logs: 0, fetch: 0, llm: 0, inputTokens: 0, outputTokens: 0, droppedSentences: 0, model: null, latencyMs: 0 } });
+const empty = (reason: string): RunOutcome => ({ ok: false, kind: "error", reason, usage: { rpc: 0, logs: 0, fetch: 0, storeWrites: 0, llm: 0, inputTokens: 0, outputTokens: 0, droppedSentences: 0, model: null, latencyMs: 0 } });
 
 export async function serveAgent(agent: unknown, io: SandboxIo = denoIo()): Promise<void> {
   const send = (m: Parameters<typeof encode>[0]) => io.write(encode(m));

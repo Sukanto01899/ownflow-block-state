@@ -20,6 +20,8 @@ pnpm agent:run my-agent '{"text":"hello world"}'
 
 The id (`my-agent`) is kebab-case, 3 to 40 characters, and must be one nobody else uses.
 
+**Using an AI assistant?** `AGENTS.md` tells Claude Code, Cursor, Copilot and similar tools how to build an agent here: the API, the rules and the commands. They read it on their own; ask yours to "make an agent that ..." and to run `pnpm agent:test` and `pnpm agent:validate` before it finishes.
+
 ## What is in an agent
 
 ```
@@ -57,8 +59,9 @@ The files in `agents/_template`, `agents/price-snapshot` and `agents/web-to-mark
 | `permissions: { rpc: [8453] }` | `ctx.rpc(8453)`: a viem client for Base that can read only |
 | `permissions: { fetch: ["api.example.com"] }` | `ctx.fetch(url, { accept })`: HTTPS, the listed hosts only. GET by default; also POST with `json` or `body`, and your own `headers` (see below) |
 | `permissions: { llm: { maxInputChars: 4000 } }` | `ctx.llm.complete({ system, user })`: a model the owner chooses |
+| `permissions: { store: true }` | `ctx.store`: a little data kept between calls (see Remembering between calls) |
 
-Also: `ctx.options`, `ctx.resources`, `ctx.cache`, `ctx.log`, `ctx.now()`, `ctx.signal`. Each run has limits (600 chain reads, 20 web requests, 4 model calls).
+Also: `ctx.options`, `ctx.resources`, `ctx.cache`, `ctx.log`, `ctx.now()`, `ctx.signal`. Each run has limits (600 chain reads, 20 web requests, 4 model calls, 100 store calls).
 
 Sending data:
 
@@ -106,6 +109,23 @@ export default defineAgent({
 - `optional: true` makes `ctx.secrets.name` `undefined` when it is not set; a required key that is missing stops the agent before anyone pays.
 - On your computer: put the value in `.env` as `AGENT_SECRET_<NAME>` (`weatherKey` → `AGENT_SECRET_WEATHERKEY`) for `agent:run --live` and `agent:record`. Recorded fixtures hold `[secret:weatherKey]`, never the value. Tests use the stand-in `test-secret-weatherKey`.
 - The reviewers check each key's hosts, and that the code does not change a key to hide where it goes.
+
+## Remembering between calls
+
+`ctx.cache` is a short-lived scratch pad. When the agent must remember something from one call to the next (the last price it saw, a short history), declare `permissions: { store: true }` and use `ctx.store`:
+
+```ts
+const last = await ctx.store.get<number>("lastPrice");        // undefined the first time
+await ctx.store.set("lastPrice", price, { ttlSeconds: 86_400 }); // TTL optional: 60 s to 1 year
+await ctx.store.set(`h:${ctx.now().toISOString()}`, price);
+const history = await ctx.store.list({ prefix: "h:", limit: 24 }); // keys only
+```
+
+- One store per agent instance, kept when the agent restarts or gets a new version. **Every caller shares it**: it is the agent's working data, never a place for one caller's personal data.
+- Limits: a key of 1-200 printable characters, a JSON value of at most 16,000 bytes, 1,000 keys and 1 MB per agent, 100 store calls per run.
+- Each write (`set`, `delete`) costs 5 CU on a paid call; reads are free. The owner sees how much it holds and can clear it on the website.
+- A write made before a run fails stays. The owner's test runs use the same store. If the answer depends on the store, set `cacheTtl` to 0.
+- In tests the store lives in memory: `runAgent(agent, input, { fixtures, store: { lastPrice: 10 } })`, and the result's `store` is what it holds after the run. `--live` keeps it for that one run only.
 
 ## Libraries
 
@@ -159,7 +179,7 @@ For an agent that reads Base, copy `.env.example` to `.env`. For an agent with a
 
 ## What happens next
 
-- We read the code. We may ask for changes, or decline.
+- We take your repository at that commit. Automatic checks run first and point us to anything we must read (unusual code, how keys are used, libraries); plain code goes through quickly. We may ask for changes, or decline.
 - An accepted agent is added for your wallet and vault only. Log in with that wallet, open **My agents**, create the agent from your code, choose its name and price, test it and publish it.
 - Payments go to your vault. Running costs are paid from it, as for every OwnFlow agent.
 - A new version is a new submission with a higher `version`.

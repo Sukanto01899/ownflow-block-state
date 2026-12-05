@@ -20,6 +20,8 @@ export interface RunUsage {
   /** How many of the `rpc` calls were eth_getLogs (the platform bills them at their own rate). */
   logs: number;
   fetch: number;
+  /** Writes to `ctx.store` (set and delete): the platform bills each one. */
+  storeWrites: number;
   llm: number;
   inputTokens: number;
   outputTokens: number;
@@ -90,6 +92,7 @@ function counting(inner: Backend, usage: RunUsage): Backend {
       }
       else if (op.op === "fetch") usage.fetch++;
       const result = await inner.call(op, signal);
+      if (op.op === "store.set" || op.op === "store.delete") usage.storeWrites++; // a write is billed once it was made
       if (op.op === "llm.complete") {
         const r = result as LlmResult;
         usage.llm++;
@@ -105,7 +108,7 @@ function counting(inner: Backend, usage: RunUsage): Backend {
 
 export async function executeAgent(agent: AgentDefinition, rawInput: unknown, opts: ExecuteOptions): Promise<RunOutcome> {
   const started = Date.now();
-  const usage: RunUsage = { rpc: 0, logs: 0, fetch: 0, llm: 0, inputTokens: 0, outputTokens: 0, droppedSentences: 0, model: null, latencyMs: 0 };
+  const usage: RunUsage = { rpc: 0, logs: 0, fetch: 0, storeWrites: 0, llm: 0, inputTokens: 0, outputTokens: 0, droppedSentences: 0, model: null, latencyMs: 0 };
   let guard: SecretGuard | undefined;
   const fail = (kind: FailKind, reason: string, publicReason?: string): RunOutcome => {
     usage.latencyMs = Date.now() - started;

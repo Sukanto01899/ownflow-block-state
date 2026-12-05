@@ -139,6 +139,12 @@ export async function importSubmission({ from, root, wallet, vault, repo, commit
     // the platform's release record stays; everything else is the submitted version
     const releases = join(target, "releases.json");
     if (existsSync(releases)) cpSync(releases, join(staging, "releases.json"));
+    // and so does the last review: the next one shows what changed and does not ask again about lines a person already accepted
+    const review = join(target, "sandbox", "review.json");
+    if (existsSync(review)) {
+      mkdirSync(join(staging, "sandbox"), { recursive: true });
+      cpSync(review, join(staging, "sandbox", "review.json"));
+    }
     writeFileSync(join(staging, SUBMISSION_FILE), `${JSON.stringify(binding.value, null, 2)}\n`);
     rmSync(target, { recursive: true, force: true });
     cpSync(staging, target, { recursive: true });
